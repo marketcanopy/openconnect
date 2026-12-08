@@ -22,7 +22,7 @@ param(
     [string] $VmSize = 'Standard_D4s_v5',
     [string] $ConnectorHostname = 'connector.marketcanopy.com',
     [string] $AcmeEmail = 'help@marketcanopy.com',
-    [string] $ConnectorImage = 'ghcr.io/marketcanopy/open-connector@sha256:b10771e47dda20632b3a8495536540d300a634bd4576d7ad0288f4a969b9cee4',
+    [string] $ConnectorImage = 'ghcr.io/marketcanopy/open-connector@sha256:dfe33d86b5a695d6d3595b1e4498f2cbe4c18a1beb6bb47fa0859dcb34bb7f5d',
     [string] $ConnectorEncryptionKey,
     [string] $ConnectorAdminToken,
     [string] $ConnectorRuntimeToken,
