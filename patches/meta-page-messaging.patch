@@ -1,0 +1,236 @@
+diff --git a/src/providers/meta/actions.ts b/src/providers/meta/actions.ts
+index 4c97577..1ad16b2 100644
+--- a/src/providers/meta/actions.ts
++++ b/src/providers/meta/actions.ts
+@@ -656,4 +656,60 @@ export const metaActions: ActionDefinition[] = [
+       { optional: [] },
+     ),
+   }),
++  // Market Canopy patch (meta-page-messaging): Messenger and Instagram replies through a Page.
++  defineProviderAction(service, {
++    name: "send_page_message",
++    operationType: "write",
++    requiredScopes: [],
++    providerPermissions: ["pages_messaging", "instagram_manage_messages"],
++    description:
++      "Send a text reply from a managed Facebook Page to a person who messaged it on Messenger, or on the Instagram account linked to the Page (recipientId is then the Instagram-scoped ID). Uses messaging_type RESPONSE, so Meta's 24-hour window applies.",
++    inputSchema: s.object(
++      "The Page message to send.",
++      {
++        pageId: pageIdSchema,
++        recipientId: s.nonEmptyString("The Page-scoped or Instagram-scoped ID of the person to reply to."),
++        text: s.nonEmptyString("The message text.", { maxLength: 2000 }),
++      },
++      { optional: [] },
++    ),
++    outputSchema: s.object(
++      "The sent message.",
++      {
++        messageId: s.nonEmptyString("The Meta message ID."),
++        recipientId: s.nullable(s.nonEmptyString("The recipient ID Meta reports.")),
++      },
++      { optional: [] },
++    ),
++  }),
++  defineProviderAction(service, {
++    name: "subscribe_page_app",
++    operationType: "write",
++    requiredScopes: [],
++    providerPermissions: ["pages_manage_metadata", "pages_messaging"],
++    description:
++      "Subscribe this Meta app to a managed Page's webhook fields, so Messenger and Instagram messages to the Page reach the app's webhook.",
++    inputSchema: s.object(
++      "The Page to subscribe.",
++      {
++        pageId: pageIdSchema,
++        subscribedFields: s.array(
++          "The Page webhook fields. Defaults to messages and messaging_postbacks.",
++          s.nonEmptyString("One webhook field."),
++          { minItems: 1 },
++        ),
++      },
++      { optional: ["subscribedFields"] },
++    ),
++    outputSchema: successSchema,
++  }),
++  defineProviderAction(service, {
++    name: "unsubscribe_page_app",
++    operationType: "write",
++    requiredScopes: [],
++    providerPermissions: ["pages_manage_metadata"],
++    description: "Remove this Meta app's webhook subscription from a managed Page.",
++    inputSchema: s.object("The Page to unsubscribe.", { pageId: pageIdSchema }, { optional: [] }),
++    outputSchema: successSchema,
++  }),
+ ];
+diff --git a/src/providers/meta/executors.ts b/src/providers/meta/executors.ts
+index c8f2f42..e0775cf 100644
+--- a/src/providers/meta/executors.ts
++++ b/src/providers/meta/executors.ts
+@@ -8,11 +8,12 @@ import { defineProviderExecutors } from "../provider-executors.ts";
+ import { defineProviderProxy } from "../provider-proxy.ts";
+ import { ProviderRequestError } from "../provider-runtime.ts";
+ import { metaAdsHandlers } from "./ads.ts";
++import { metaMessagingHandlers } from "./messaging.ts";
+ import { metaPageHandlers } from "./pages.ts";
+ import { metaGraphApiBaseUrl, metaGraphApiVersion, metaRequest, sanitizeMetaOutput } from "./request.ts";
+ export { oauth } from "./oauth.ts";
+ 
+-const handlers = { ...metaAdsHandlers, ...metaPageHandlers };
++const handlers = { ...metaAdsHandlers, ...metaPageHandlers, ...metaMessagingHandlers };
+ 
+ export const executors: ProviderExecutors = defineProviderExecutors<MetaContext>({
+   service: "meta",
+diff --git a/src/providers/meta/messaging.test.ts b/src/providers/meta/messaging.test.ts
+new file mode 100644
+index 0000000..f705491
+--- /dev/null
++++ b/src/providers/meta/messaging.test.ts
+@@ -0,0 +1,61 @@
++import { expect, it } from "vitest";
++import { metaMessagingHandlers } from "./messaging.ts";
++
++function fakeMeta() {
++  const calls: Array<{ method: string; url: URL; auth: string | null; body: unknown }> = [];
++  const fetcher: typeof fetch = async (input, init) => {
++    const url = new URL(String(input));
++    calls.push({
++      method: init?.method ?? "GET",
++      url,
++      auth: new Headers(init?.headers).get("authorization"),
++      body: init?.body ? JSON.parse(String(init.body)) : undefined,
++    });
++    if (url.pathname.endsWith("/page-1") && url.searchParams.get("fields") === "id,access_token")
++      return Response.json({ id: "page-1", access_token: "page-token" });
++    if (url.pathname.endsWith("/page-1/messages")) return Response.json({ recipient_id: "psid-1", message_id: "m_1" });
++    if (url.pathname.endsWith("/page-1/subscribed_apps")) return Response.json({ success: true });
++    return Response.json({ error: { message: "unexpected", code: 100 } }, { status: 400 });
++  };
++  return { calls, context: { accessToken: "user-token", fetcher, appSecret: "app-secret", profileId: "user-1" } };
++}
++
++it("sends a Page message with the Page token, not the user token", async () => {
++  const { calls, context } = fakeMeta();
++  const result = await metaMessagingHandlers.send_page_message!(
++    { pageId: "page-1", recipientId: "psid-1", text: "Hello" },
++    context,
++  );
++  expect(result).toEqual({ messageId: "m_1", recipientId: "psid-1" });
++  const send = calls.at(-1)!;
++  expect(send.method).toBe("POST");
++  expect(send.auth).toBe("Bearer page-token");
++  expect(send.url.searchParams.get("appsecret_proof")).not.toBeNull();
++  expect(send.body).toEqual({
++    recipient: { id: "psid-1" },
++    messaging_type: "RESPONSE",
++    message: { text: "Hello" },
++  });
++});
++
++it("refuses text over the Send API limit before calling Meta", async () => {
++  const { calls, context } = fakeMeta();
++  await expect(
++    metaMessagingHandlers.send_page_message!(
++      { pageId: "page-1", recipientId: "psid-1", text: "x".repeat(2001) },
++      context,
++    ),
++  ).rejects.toThrow(/at most 2000/);
++  expect(calls).toHaveLength(0);
++});
++
++it("subscribes and unsubscribes the app on the Page", async () => {
++  const { calls, context } = fakeMeta();
++  expect(await metaMessagingHandlers.subscribe_page_app!({ pageId: "page-1" }, context)).toEqual({ success: true });
++  const subscribe = calls.at(-1)!;
++  expect(subscribe.method).toBe("POST");
++  expect(subscribe.url.searchParams.get("subscribed_fields")).toBe("messages,messaging_postbacks");
++  expect(subscribe.auth).toBe("Bearer page-token");
++  expect(await metaMessagingHandlers.unsubscribe_page_app!({ pageId: "page-1" }, context)).toEqual({ success: true });
++  expect(calls.at(-1)!.method).toBe("DELETE");
++});
+diff --git a/src/providers/meta/messaging.ts b/src/providers/meta/messaging.ts
+new file mode 100644
+index 0000000..8eefee1
+--- /dev/null
++++ b/src/providers/meta/messaging.ts
+@@ -0,0 +1,67 @@
++import type { ProviderRuntimeHandler } from "../provider-executors.ts";
++import type { MetaContext } from "./request.ts";
++
++import { optionalRecord, rawStringOrNull, requiredString } from "../../core/cast.ts";
++import { ProviderRequestError, providerResponseError, requiredInputString } from "../provider-runtime.ts";
++import { resolvePageContext } from "./pages.ts";
++import { metaId, metaRequest } from "./request.ts";
++
++/**
++ * Market Canopy patch (meta-page-messaging): Messenger and Instagram replies
++ * through a Page. The Send API takes a Page access token, which the generic
++ * proxy cannot supply because it signs with the connection's user token, so
++ * these actions swap to the Page token the same way the Page post actions do.
++ */
++const messageTextMax = 2000;
++const defaultSubscribedFields = ["messages", "messaging_postbacks"];
++
++export const metaMessagingHandlers: Record<string, ProviderRuntimeHandler<MetaContext>> = {
++  async send_page_message(input: Record<string, unknown>, context: MetaContext) {
++    const pageId = requiredInputString(input.pageId, "pageId");
++    const recipientId = requiredInputString(input.recipientId, "recipientId");
++    const text = requiredInputString(input.text, "text");
++    if (text.length > messageTextMax) {
++      throw new ProviderRequestError(
++        400,
++        `text must be at most ${messageTextMax} characters`,
++        undefined,
++        "invalid_input",
++      );
++    }
++
++    const pageContext = await resolvePageContext(pageId, context);
++    const result = await metaRequest(`${metaId(pageId)}/messages`, pageContext, {
++      method: "POST",
++      body: {
++        recipient: { id: recipientId },
++        messaging_type: "RESPONSE",
++        message: { text },
++      },
++    });
++
++    return {
++      messageId: requiredString(result.message_id, "Meta message ID", providerResponseError),
++      recipientId: rawStringOrNull(result.recipient_id),
++    };
++  },
++  async subscribe_page_app(input: Record<string, unknown>, context: MetaContext) {
++    const pageId = requiredInputString(input.pageId, "pageId");
++    const fields = Array.isArray(input.subscribedFields) ? input.subscribedFields : defaultSubscribedFields;
++    const pageContext = await resolvePageContext(pageId, context);
++    const result = await metaRequest(`${metaId(pageId)}/subscribed_apps`, pageContext, {
++      method: "POST",
++      query: { subscribed_fields: fields.join(",") },
++    });
++
++    return { success: optionalRecord(result)?.success === true };
++  },
++  async unsubscribe_page_app(input: Record<string, unknown>, context: MetaContext) {
++    const pageId = requiredInputString(input.pageId, "pageId");
++    const pageContext = await resolvePageContext(pageId, context);
++    const result = await metaRequest(`${metaId(pageId)}/subscribed_apps`, pageContext, {
++      method: "DELETE",
++    });
++
++    return { success: optionalRecord(result)?.success === true };
++  },
++};
+diff --git a/src/providers/meta/pages.ts b/src/providers/meta/pages.ts
+index 6b4d3d3..305fc79 100644
+--- a/src/providers/meta/pages.ts
++++ b/src/providers/meta/pages.ts
+@@ -114,7 +114,7 @@ export const metaPageHandlers: Record<string, ProviderRuntimeHandler<MetaContext
+   },
+ };
+ 
+-async function resolvePageContext(pageId: string, context: MetaContext): Promise<MetaContext> {
++export async function resolvePageContext(pageId: string, context: MetaContext): Promise<MetaContext> {
+   let profileId = context.profileId;
+   if (!profileId) {
+     const profile = await metaRequest("me", context, { query: { fields: "id" } });
