@@ -1,0 +1,102 @@
+diff --git a/src/providers/provider-proxy.ts b/src/providers/provider-proxy.ts
+index c4696d1..7234348 100644
+--- a/src/providers/provider-proxy.ts
++++ b/src/providers/provider-proxy.ts
+@@ -57,7 +57,8 @@ export interface ProviderProxyBearerResolution {
+ export type ProviderProxyAuth =
+   | { type: "none" }
+   | { type: "bearer" }
+-  | { type: "oauth_bearer" }
++  /** `scheme` replaces the stored token type, for providers whose token response names a type their API rejects. */
++  | { type: "oauth_bearer"; scheme?: string }
+   | { type: "oauth_query"; name: string }
+   | { type: "api_key_header"; name: string }
+   | { type: "api_key_query"; name: string }
+@@ -526,7 +527,7 @@ async function applyProviderProxyAuth(
+     }
+     case "oauth_bearer": {
+       const credential = await requireOAuthCredential(context, input.service);
+-      headers.set("authorization", `${credential.tokenType} ${credential.accessToken}`);
++      headers.set("authorization", `${input.auth.scheme ?? credential.tokenType} ${credential.accessToken}`);
+       return { credential, body };
+     }
+     case "bearer_resolver": {
+diff --git a/src/providers/slack/executors.ts b/src/providers/slack/executors.ts
+index 5bfb523..e6b22f2 100644
+--- a/src/providers/slack/executors.ts
++++ b/src/providers/slack/executors.ts
+@@ -20,7 +20,8 @@ export const executors: ProviderExecutors = defineSlackProviderExecutors(service
+ export const proxy: ProviderProxyExecutor = defineProviderProxy({
+   service,
+   baseUrl: slackApiBaseUrl,
+-  auth: { type: "oauth_bearer" },
++  // Slack stores token_type "bot" or "user"; its Web API takes only Bearer.
++  auth: { type: "oauth_bearer", scheme: "Bearer" },
+   skipDnsValidation: true,
+ });
+ 
+diff --git a/src/providers/slack/proxy-authorization.test.ts b/src/providers/slack/proxy-authorization.test.ts
+new file mode 100644
+index 0000000..3b7fb4e
+--- /dev/null
++++ b/src/providers/slack/proxy-authorization.test.ts
+@@ -0,0 +1,45 @@
++import type { ExecutionContext, ResolvedCredential } from "../../core/types.ts";
++
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { proxy as slackbotProxy } from "../slackbot/executors.ts";
++import { proxy as slackProxy } from "./executors.ts";
++
++// Slack's oauth.v2.access answers token_type "bot" or "user", which the token
++// exchange keeps as the credential's tokenType. Slack only accepts the Bearer
++// scheme, so `Authorization: bot xoxb-...` is answered `not_authed`.
++function credential(tokenType: string, accessToken: string): ResolvedCredential {
++  return {
++    authType: "oauth2",
++    accessToken,
++    tokenType,
++    profile: { accountId: "T1", displayName: "Slack", grantedScopes: [] },
++    metadata: { rawTokenType: tokenType },
++  } as ResolvedCredential;
++}
++
++function contextFor(value: ResolvedCredential): ExecutionContext {
++  return { getCredential: async () => value };
++}
++
++afterEach(() => {
++  vi.unstubAllGlobals();
++});
++
++describe("Slack proxy authorization", () => {
++  it.each([
++    ["slackbot", slackbotProxy, "bot", "xoxb-1"],
++    ["slack", slackProxy, "user", "xoxp-1"],
++  ] as const)("%s sends the token with the Bearer scheme", async (_name, proxy, tokenType, token) => {
++    const headers: Headers[] = [];
++    vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
++      headers.push(new Headers(init?.headers));
++      return new Response(JSON.stringify({ ok: true }), {
++        status: 200,
++        headers: { "content-type": "application/json" },
++      });
++    });
++    const result = await proxy({ method: "GET", endpoint: "/auth.test" }, contextFor(credential(tokenType, token)));
++    expect(result).toMatchObject({ ok: true });
++    expect(headers[0]?.get("authorization")).toBe(`Bearer ${token}`);
++  });
++});
+diff --git a/src/providers/slackbot/executors.ts b/src/providers/slackbot/executors.ts
+index 8df3f6b..aa06b82 100644
+--- a/src/providers/slackbot/executors.ts
++++ b/src/providers/slackbot/executors.ts
+@@ -36,7 +36,8 @@ export const executors: ProviderExecutors = defineSlackProviderExecutors(service
+ export const proxy: ProviderProxyExecutor = defineProviderProxy({
+   service,
+   baseUrl: slackApiBaseUrl,
+-  auth: { type: "oauth_bearer" },
++  // Slack stores token_type "bot" or "user"; its Web API takes only Bearer.
++  auth: { type: "oauth_bearer", scheme: "Bearer" },
+   skipDnsValidation: true,
+ });
+ 

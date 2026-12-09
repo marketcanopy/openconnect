@@ -24,7 +24,7 @@ env:
   UPSTREAM_TAG: v1.11.0
   UPSTREAM_COMMIT: 3d673b103d5c14b4ade6b8fc4802fcbdafe62091
   IMAGE: ghcr.io/marketcanopy/open-connector
-  IMAGE_TAG: v1.11.0-owner.1
+  IMAGE_TAG: v1.11.0-owner.2
 
 jobs:
   build:
@@ -68,7 +68,7 @@ jobs:
 
       - name: Test the routes the patches touch
         working-directory: upstream
-        run: npx vitest run src/server/api/ src/server/scope-isolation.test.ts src/server/storage/sqlite/runtime-store.test.ts src/providers/outlook/ src/providers/outlook_calendar/ src/providers/meta/ src/providers/pipedrive/
+        run: npx vitest run src/server/api/ src/server/scope-isolation.test.ts src/server/storage/sqlite/runtime-store.test.ts src/providers/outlook/ src/providers/outlook_calendar/ src/providers/meta/ src/providers/pipedrive/ src/providers/slack/ src/providers/slackbot/ src/providers/provider-runtime.proxy-redirect.test.ts
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
