@@ -63,8 +63,8 @@ Before applying, provide:
 5. Confirmation of the default hostname, or a replacement for it.
 6. An email address for ACME certificate notices.
 7. Agreement on the pinned container images. The script currently pins
-   `ghcr.io/marketcanopy/open-connector@sha256:76c3662a19bd278d424c74f1f549835c8d74520356fd8e04e88f070dcd85249a`
-   (`v1.11.0-owner.1`: upstream `v1.11.0` plus the owner, shared-mailbox scope and Meta Page messaging patches, a public
+   `ghcr.io/marketcanopy/open-connector@sha256:d9e2269756a8b3434a8e70962c92c072da3e912eef36552b382291b2a25863a5`
+   (`v1.11.0-owner.2`: upstream `v1.11.0` plus the owner, shared-mailbox scope, Meta Page messaging and Slack proxy bearer patches, a public
    package); Caddy is pinned by digest in `infra/docker-compose.yml`. Change
    any image only after testing the replacement. Upstream releases can add
    forward-only SQLite migrations, so snapshot the VM's OS disk before an
