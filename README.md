@@ -2,7 +2,7 @@
 
 This repository deploys [oomol-lab/open-connector](https://github.com/oomol-lab/open-connector)
 to one isolated, dual-stack Ubuntu VM. The VM runs the OpenConnector gateway
-(upstream `v1.10.0` with `patches/connection-owner.patch`,
+(upstream `v1.11.0` with `patches/connection-owner.patch`,
 `patches/outlook-shared-mailbox-scopes.patch` and
 `patches/meta-page-messaging.patch`, built by
 `.github/workflows/broker-image.yml` and pinned by digest) and Caddy in Docker Compose.
@@ -62,8 +62,8 @@ Before applying, provide:
 5. Confirmation of the default hostname, or a replacement for it.
 6. An email address for ACME certificate notices.
 7. Agreement on the pinned container images. The script currently pins
-   `ghcr.io/marketcanopy/open-connector@sha256:dfe33d86b5a695d6d3595b1e4498f2cbe4c18a1beb6bb47fa0859dcb34bb7f5d`
-   (`v1.10.0-owner.3`: upstream `v1.10.0` plus the owner, shared-mailbox scope and Meta Page messaging patches, a public
+   `ghcr.io/marketcanopy/open-connector@sha256:76c3662a19bd278d424c74f1f549835c8d74520356fd8e04e88f070dcd85249a`
+   (`v1.11.0-owner.1`: upstream `v1.11.0` plus the owner, shared-mailbox scope and Meta Page messaging patches, a public
    package); Caddy is pinned by digest in `infra/docker-compose.yml`. Change
    any image only after testing the replacement. Upstream releases can add
    forward-only SQLite migrations, so snapshot the VM's OS disk before an

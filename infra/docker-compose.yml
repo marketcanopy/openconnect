@@ -1,6 +1,6 @@
 services:
   connector:
-    image: ghcr.io/marketcanopy/open-connector@sha256:dfe33d86b5a695d6d3595b1e4498f2cbe4c18a1beb6bb47fa0859dcb34bb7f5d
+    image: ghcr.io/marketcanopy/open-connector@sha256:76c3662a19bd278d424c74f1f549835c8d74520356fd8e04e88f070dcd85249a
     container_name: openconnector-server
     platform: linux/amd64
     env_file:
