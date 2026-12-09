@@ -1,5 +1,5 @@
 diff --git a/src/providers/meta/actions.ts b/src/providers/meta/actions.ts
-index 4c97577..1ad16b2 100644
+index 4c975773..1ad16b26 100644
 --- a/src/providers/meta/actions.ts
 +++ b/src/providers/meta/actions.ts
 @@ -656,4 +656,60 @@ export const metaActions: ActionDefinition[] = [
@@ -64,7 +64,7 @@ index 4c97577..1ad16b2 100644
 +  }),
  ];
 diff --git a/src/providers/meta/executors.ts b/src/providers/meta/executors.ts
-index c8f2f42..e0775cf 100644
+index c8f2f42a..e0775cf8 100644
 --- a/src/providers/meta/executors.ts
 +++ b/src/providers/meta/executors.ts
 @@ -8,11 +8,12 @@ import { defineProviderExecutors } from "../provider-executors.ts";
@@ -75,15 +75,15 @@ index c8f2f42..e0775cf 100644
  import { metaPageHandlers } from "./pages.ts";
  import { metaGraphApiBaseUrl, metaGraphApiVersion, metaRequest, sanitizeMetaOutput } from "./request.ts";
  export { oauth } from "./oauth.ts";
- 
+
 -const handlers = { ...metaAdsHandlers, ...metaPageHandlers };
 +const handlers = { ...metaAdsHandlers, ...metaPageHandlers, ...metaMessagingHandlers };
- 
+
  export const executors: ProviderExecutors = defineProviderExecutors<MetaContext>({
    service: "meta",
 diff --git a/src/providers/meta/messaging.test.ts b/src/providers/meta/messaging.test.ts
 new file mode 100644
-index 0000000..f705491
+index 00000000..f7054910
 --- /dev/null
 +++ b/src/providers/meta/messaging.test.ts
 @@ -0,0 +1,61 @@
@@ -150,7 +150,7 @@ index 0000000..f705491
 +});
 diff --git a/src/providers/meta/messaging.ts b/src/providers/meta/messaging.ts
 new file mode 100644
-index 0000000..8eefee1
+index 00000000..8eefee18
 --- /dev/null
 +++ b/src/providers/meta/messaging.ts
 @@ -0,0 +1,67 @@
@@ -222,13 +222,13 @@ index 0000000..8eefee1
 +  },
 +};
 diff --git a/src/providers/meta/pages.ts b/src/providers/meta/pages.ts
-index 6b4d3d3..305fc79 100644
+index 6b4d3d37..305fc793 100644
 --- a/src/providers/meta/pages.ts
 +++ b/src/providers/meta/pages.ts
 @@ -114,7 +114,7 @@ export const metaPageHandlers: Record<string, ProviderRuntimeHandler<MetaContext
    },
  };
- 
+
 -async function resolvePageContext(pageId: string, context: MetaContext): Promise<MetaContext> {
 +export async function resolvePageContext(pageId: string, context: MetaContext): Promise<MetaContext> {
    let profileId = context.profileId;

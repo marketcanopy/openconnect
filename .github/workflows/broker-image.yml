@@ -21,10 +21,10 @@ permissions:
 
 env:
   UPSTREAM_REPOSITORY: oomol-lab/open-connector
-  UPSTREAM_TAG: v1.10.0
-  UPSTREAM_COMMIT: dc90106c23383e5311a2710153971e95290b85a3
+  UPSTREAM_TAG: v1.11.0
+  UPSTREAM_COMMIT: 3d673b103d5c14b4ade6b8fc4802fcbdafe62091
   IMAGE: ghcr.io/marketcanopy/open-connector
-  IMAGE_TAG: v1.10.0-owner.3
+  IMAGE_TAG: v1.11.0-owner.1
 
 jobs:
   build:
@@ -58,7 +58,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 24.22.1
 
       # No lifecycle scripts: the upstream postinstall only regenerates files the
       # tests and the image build generate themselves.
@@ -68,7 +68,7 @@ jobs:
 
       - name: Test the routes the patches touch
         working-directory: upstream
-        run: npx vitest run src/server/api/ src/providers/outlook/ src/providers/outlook_calendar/ src/providers/meta/
+        run: npx vitest run src/server/api/ src/server/scope-isolation.test.ts src/server/storage/sqlite/runtime-store.test.ts src/providers/outlook/ src/providers/outlook_calendar/ src/providers/meta/ src/providers/pipedrive/
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'

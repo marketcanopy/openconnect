@@ -1,10 +1,25 @@
+diff --git a/src/oauth/oauth-flow-service.ts b/src/oauth/oauth-flow-service.ts
+index 7c3090c4..353bd4d3 100644
+--- a/src/oauth/oauth-flow-service.ts
++++ b/src/oauth/oauth-flow-service.ts
+@@ -182,8 +182,8 @@ export class OAuthFlowService {
+   }
+
+   /** Omit `owner` for the operator view of every request. */
+-  async getConnectionRequest(id: string, owner?: string): Promise<ConnectionRequest | undefined> {
+-    return this.requests.get(id, owner);
++  async getConnectionRequest(id: string, owner?: string, includeScoped = false): Promise<ConnectionRequest | undefined> {
++    return this.requests.get(id, owner, includeScoped);
+   }
+
+   /** Fail every open request of one owner, including a callback already in flight, so it cannot store its connection. */
 diff --git a/src/server/api/connection-routes.test.ts b/src/server/api/connection-routes.test.ts
-index ea7930e..ecfafb3 100644
+index eb49bddc..fcd0b0be 100644
 --- a/src/server/api/connection-routes.test.ts
 +++ b/src/server/api/connection-routes.test.ts
-@@ -629,3 +629,67 @@ it("accepts the SP-API authorization code alias only with a valid unconsumed OAu
-   ).toBe(200);
-   expect((await call(`/oauth/callback?state=${request.stateHandle}&spapi_oauth_code=again`)).status).toBe(400);
+@@ -702,3 +702,67 @@ describe.each([
+     expect(fetcher).toHaveBeenCalledTimes(2);
+   });
  });
 +
 +describe("connection requests per caller (X-Connect-Owner)", () => {
@@ -71,46 +86,66 @@ index ea7930e..ecfafb3 100644
 +  });
 +});
 diff --git a/src/server/api/connection-routes.ts b/src/server/api/connection-routes.ts
-index fd17d53..ce7beb9 100644
+index d5ddcc6b..86792344 100644
 --- a/src/server/api/connection-routes.ts
 +++ b/src/server/api/connection-routes.ts
-@@ -1,6 +1,7 @@
- import type { ConnectionService } from "../../connection-service.ts";
- import type { OAuthFlowService } from "../../oauth/oauth-flow-service.ts";
- import type { SaasOAuthService } from "../../saas/saas-oauth-service.ts";
-+import type { Context } from "hono";
- import type { z } from "zod";
- 
- import { Hono } from "hono";
-@@ -27,7 +28,13 @@ interface ConnectionRoutesOptions {
+@@ -31,11 +31,14 @@ interface ConnectionRoutesOptions {
  export function createConnectionRoutes({ connections, oauthFlow, saasOAuth }: ConnectionRoutesOptions): Hono {
    const app = new Hono();
    // The local runtime has one administrator principal, including its bearer and browser sessions.
 -  const owner = "local-admin";
-+  // Modified by Market Canopy: an admin-bearer caller may name the person a request belongs to
-+  // (X-Connect-Owner), so two people's consents do not supersede each other. The header is
-+  // trusted only with the admin bearer; without it the owner is upstream's single one.
-+  const ownerOf = (context: Context): string => {
++  // A trusted admin-bearer caller can isolate its unscoped requests by caller.
++  const adminOwner = (context: Context): string => {
 +    const caller = hasAdminBearer(context) ? context.req.header("x-connect-owner")?.trim() : undefined;
 +    return caller ? `local-admin:${caller}` : "local-admin";
 +  };
-   app.onError((error, context) => {
-     if (error instanceof SaasError) {
-       if (error.retryAfter) context.header("Retry-After", error.retryAfter);
-@@ -61,6 +68,7 @@ export function createConnectionRoutes({ connections, oauthFlow, saasOAuth }: Co
-   });
-   app.get("/connection-requests/:connectionRequestId", async (context) => {
+   // A tenant token (scoped, created with `allowConnect`) is confined to its own scope: it cannot pass another scope or
+-  // read another scope's connection or request. The admin reads every request.
++  // read another scope's connection or request.
+   const tenantOf = (context: Context): string | undefined => readRuntimeGrant(context)?.scope;
+-  const ownerOf = (scope: string | undefined): string => (scope === undefined ? owner : scopeOwner(scope));
+   const withinOf = (context: Context): ScopeFilter | undefined => {
+     const scope = tenantOf(context);
+     return scope === undefined ? undefined : { scope };
+@@ -90,11 +93,12 @@ export function createConnectionRoutes({ connections, oauthFlow, saasOAuth }: Co
      const id = context.req.param("connectionRequestId");
-+    const owner = ownerOf(context);
+     // Only a tenant token reaches this route without being the administrator (bearer or console cookie).
+     const tenant = tenantOf(context);
++    const owner = adminOwner(context);
      const request =
-       saasOAuth && hasAdminBearer(context)
-         ? await saasOAuth.sync(id, owner, context.req.raw.signal)
-@@ -84,7 +92,7 @@ export function createConnectionRoutes({ connections, oauthFlow, saasOAuth }: Co
-         await oauthFlow.startConnectionRequest({
-           ...input,
+       tenant === undefined
+         ? ((saasOAuth && hasAdminBearer(context)
+             ? await saasOAuth.sync(id, owner, context.req.raw.signal)
+-            : undefined) ?? (await oauthFlow.getConnectionRequest(id)))
++            : undefined) ?? (await oauthFlow.getConnectionRequest(id, owner, true)))
+         : await oauthFlow.getConnectionRequest(id, scopeOwner(tenant));
+     if (!request)
+       return writeRuntimeFailure(context, {
+@@ -124,7 +128,7 @@ export function createConnectionRoutes({ connections, oauthFlow, saasOAuth }: Co
            service: target?.service ?? context.req.param("service")!,
--          owner,
-+          owner: ownerOf(context),
+           scope,
+           // A scoped request is owned by its scope, so deleting the scope can cancel it whoever started it.
+-          owner: ownerOf(scope),
++          owner: scope === undefined ? adminOwner(context) : scopeOwner(scope),
            signal: context.req.raw.signal,
            target,
          }),
+diff --git a/src/server/storage/connection-request-store.ts b/src/server/storage/connection-request-store.ts
+index ab072239..02bc7ff8 100644
+--- a/src/server/storage/connection-request-store.ts
++++ b/src/server/storage/connection-request-store.ts
+@@ -110,11 +110,12 @@ export class ConnectionRequestStore {
+     ]);
+   }
+
+-  async get(id: string, owner?: string): Promise<ConnectionRequest | undefined> {
++  async get(id: string, owner?: string, includeScoped = false): Promise<ConnectionRequest | undefined> {
++    const ownerFilter = includeScoped ? "(owner = ? or substr(owner, 1, 6) = 'scope:')" : "owner = ?";
+     const now = Date.now();
+     const [[row]] = await this.transaction([
+       {
+-        sql: `select id, service, status, app_id, error_code, error_message, expires_at, created_at, updated_at from connection_requests where id = ? and ${owner === undefined ? "1 = 1" : "owner = ?"} and expires_at > ?`,
++        sql: `select id, service, status, app_id, error_code, error_message, expires_at, created_at, updated_at from connection_requests where id = ? and ${owner === undefined ? "1 = 1" : ownerFilter} and expires_at > ?`,
+         values: [id, ...(owner === undefined ? [] : [owner]), new Date(now - 86_400_000).toISOString()],
+       },
+     ]);
