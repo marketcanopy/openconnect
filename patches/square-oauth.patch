@@ -1,0 +1,261 @@
+diff --git a/src/oauth/oauth-token.test.ts b/src/oauth/oauth-token.test.ts
+index 7708744..bd014ef 100644
+--- a/src/oauth/oauth-token.test.ts
++++ b/src/oauth/oauth-token.test.ts
+@@ -296,6 +296,39 @@ describe("OAuth token requests", () => {
+     }
+   });
+ 
++  it("stores an absolute expires_at when the provider reports no expires_in", async () => {
++    // Square answers `expires_at` (an RFC 3339 instant) and no lifetime; without it the
++    // token was stored with no expiry, never refreshed, and failed after 30 days.
++    for (const [payload, expected] of [
++      [{ expires_at: "2027-01-09T04:31:42Z" }, "2027-01-09T04:31:42.000Z"],
++      [{ expires_at: "not a date" }, undefined],
++      [{ expires_at: 1767225600 }, undefined],
++    ] as const) {
++      vi.stubGlobal(
++        "fetch",
++        vi.fn(async () => Response.json({ access_token: "access-token", token_type: "bearer", ...payload })),
++      );
++
++      const token = await requestAuthorizationCodeToken({ ...authorizationCodeRequest });
++      expect(token.expiresAt).toBe(expected);
++    }
++  });
++
++  it("prefers expires_in over expires_at when the provider reports both", async () => {
++    const now = Date.now();
++    vi.spyOn(Date, "now").mockReturnValue(now);
++    vi.stubGlobal(
++      "fetch",
++      vi.fn(async () =>
++        Response.json({ access_token: "access-token", expires_in: 60, expires_at: "2027-01-09T04:31:42Z" }),
++      ),
++    );
++
++    await expect(requestAuthorizationCodeToken({ ...authorizationCodeRequest })).resolves.toMatchObject({
++      expiresAt: new Date(now + 60_000).toISOString(),
++    });
++  });
++
+   it("reports unusable expires_in lifetimes as missing instead of expired or out of range", async () => {
+     // A provider that answers 0 or a negative lifetime means "no expiry known".
+     // Trusting it literally would expire the credential the moment it is stored,
+diff --git a/src/oauth/oauth-token.ts b/src/oauth/oauth-token.ts
+index f8c544f..46df1db 100644
+--- a/src/oauth/oauth-token.ts
++++ b/src/oauth/oauth-token.ts
+@@ -360,7 +360,7 @@ async function requestToken(input: TokenRequest): Promise<OAuthTokenResult> {
+       accessToken,
+       tokenType,
+       refreshToken: optionalString(payload.refresh_token),
+-      expiresAt: expiresAtFromLifetime(payload.expires_in),
++      expiresAt: expiresAtFromLifetime(payload.expires_in) ?? expiresAtFromInstant(payload.expires_at),
+       metadata: createTokenMetadata(payload),
+     };
+   } finally {
+@@ -444,6 +444,16 @@ export function expiresAtFromLifetime(value: unknown): string | undefined {
+   return seconds === undefined ? undefined : new Date(Date.now() + seconds * 1000).toISOString();
+ }
+ 
++/**
++ * Read an absolute `expires_at` instant (Square answers one and no `expires_in`),
++ * or undefined when it is missing or not an ISO 8601 / RFC 3339 string.
++ */
++function expiresAtFromInstant(value: unknown): string | undefined {
++  if (typeof value !== "string") return undefined;
++  const ms = Date.parse(value);
++  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
++}
++
+ /**
+  * Parse OAuth `expires_in` lifetimes. Providers commonly return a JSON number,
+  * but some return the same value as a string, which used to be dropped so the
+diff --git a/src/providers/square/definition.ts b/src/providers/square/definition.ts
+index 58b71bf..8b0697a 100644
+--- a/src/providers/square/definition.ts
++++ b/src/providers/square/definition.ts
+@@ -8,8 +8,38 @@ export const provider: ProviderDefinition = {
+   service,
+   displayName: "Square",
+   categories: ["Finance", "Productivity"],
+-  authTypes: ["api_key"],
++  authTypes: ["oauth2", "api_key"],
+   auth: [
++    {
++      type: "oauth2",
++      authorizationUrl: "https://connect.squareup.com/oauth2/authorize",
++      tokenUrl: "https://connect.squareup.com/oauth2/token",
++      // Locations, the catalog, orders and the external payment that puts an order on the seller's POS, plus the
++      // customer actions this provider ships.
++      scopes: [
++        "MERCHANT_PROFILE_READ",
++        "ITEMS_READ",
++        "ORDERS_READ",
++        "ORDERS_WRITE",
++        "PAYMENTS_WRITE",
++        "CUSTOMERS_READ",
++        "CUSTOMERS_WRITE",
++      ],
++      // Square takes the client secret and the code in a JSON body, and answers `expires_at` (30 days) with a refresh
++      // token that does not expire.
++      tokenEndpointAuthMethod: "client_secret_post",
++      tokenRequestFormat: "json",
++      // Ask the seller to sign in again instead of reusing a Square dashboard session of someone else.
++      authorizationParams: { session: "false" },
++      clientSetup: {
++        docsUrl: "https://developer.squareup.com/apps",
++        steps: [
++          "Open your application in the Square Developer Console and select Production.",
++          "Under OAuth, set the Redirect URL to this runtime's /oauth/callback address.",
++          "Copy the Application ID and Application secret into this OAuth client.",
++        ],
++      },
++    },
+     {
+       type: "api_key",
+       label: "Access Token",
+diff --git a/src/providers/square/executors.test.ts b/src/providers/square/executors.test.ts
+new file mode 100644
+index 0000000..2454d7a
+--- /dev/null
++++ b/src/providers/square/executors.test.ts
+@@ -0,0 +1,94 @@
++import type { ExecutionContext, OAuth2AuthDefinition, ResolvedCredential } from "../../core/types.ts";
++
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { provider } from "./definition.ts";
++import { credentialValidators, executors, proxy } from "./executors.ts";
++
++const oauthCredential: ResolvedCredential = {
++  authType: "oauth2",
++  accessToken: "sq-oauth-token",
++  tokenType: "Bearer",
++  profile: { accountId: "MERCHANT", displayName: "Cafe", grantedScopes: [] },
++  metadata: {},
++};
++
++const apiKeyCredential: ResolvedCredential = {
++  authType: "api_key",
++  apiKey: "sq-personal-token",
++  values: {},
++  profile: { accountId: "MERCHANT", displayName: "Cafe", grantedScopes: [] },
++  metadata: {},
++};
++
++function contextWith(credential: ResolvedCredential): ExecutionContext {
++  return { getCredential: async () => credential } as unknown as ExecutionContext;
++}
++
++function recordAuthorizations(): string[] {
++  const seen: string[] = [];
++  vi.stubGlobal(
++    "fetch",
++    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
++      seen.push(new Headers(init?.headers).get("authorization") ?? "");
++      return Response.json({ locations: [{ id: "L1", name: "Main", merchant_id: "MERCHANT" }] });
++    }),
++  );
++  return seen;
++}
++
++describe("Square OAuth", () => {
++  afterEach(() => {
++    vi.unstubAllGlobals();
++  });
++
++  it("offers a Square OAuth connection beside the access token", () => {
++    expect(provider.authTypes).toEqual(["oauth2", "api_key"]);
++    const oauth = provider.auth.find((auth): auth is OAuth2AuthDefinition => auth.type === "oauth2");
++    expect(oauth).toMatchObject({
++      authorizationUrl: "https://connect.squareup.com/oauth2/authorize",
++      tokenUrl: "https://connect.squareup.com/oauth2/token",
++      tokenEndpointAuthMethod: "client_secret_post",
++      tokenRequestFormat: "json",
++      authorizationParams: { session: "false" },
++    });
++    expect(oauth?.scopes).toEqual(
++      expect.arrayContaining(["MERCHANT_PROFILE_READ", "ITEMS_READ", "ORDERS_READ", "ORDERS_WRITE", "PAYMENTS_WRITE"]),
++    );
++  });
++
++  it("validates an OAuth credential against the merchant's locations", async () => {
++    const result = await credentialValidators.oauth2!(oauthCredential as never, {
++      fetcher: async (url, init) => {
++        expect(url.toString()).toBe("https://connect.squareup.com/v2/locations");
++        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sq-oauth-token");
++        return Response.json({ locations: [{ id: "L1", business_name: "Cafe", merchant_id: "MERCHANT" }] });
++      },
++    });
++
++    expect(result).toMatchObject({ profile: { accountId: "MERCHANT", displayName: "Cafe" } });
++  });
++
++  it("sends proxy requests with the OAuth token or the access token", async () => {
++    const seen = recordAuthorizations();
++
++    for (const credential of [oauthCredential, apiKeyCredential]) {
++      await expect(proxy({ method: "GET", endpoint: "/v2/locations" }, contextWith(credential))).resolves.toMatchObject(
++        { ok: true },
++      );
++    }
++
++    expect(seen).toEqual(["Bearer sq-oauth-token", "Bearer sq-personal-token"]);
++  });
++
++  it("runs actions with the OAuth token or the access token", async () => {
++    const seen = recordAuthorizations();
++
++    for (const credential of [oauthCredential, apiKeyCredential]) {
++      await expect(executors["square.list_locations"]!({}, contextWith(credential))).resolves.toMatchObject({
++        ok: true,
++      });
++    }
++
++    expect(seen).toEqual(["Bearer sq-oauth-token", "Bearer sq-personal-token"]);
++  });
++});
+diff --git a/src/providers/square/executors.ts b/src/providers/square/executors.ts
+index d0bc41b..056f994 100644
+--- a/src/providers/square/executors.ts
++++ b/src/providers/square/executors.ts
+@@ -1,17 +1,27 @@
+ import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
++import type { ApiKeyProviderContext } from "../provider-executors.ts";
+ 
+-import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
++import { requireBearerCredential } from "../provider-credentials.ts";
++import { defineProviderExecutors } from "../provider-executors.ts";
+ import { defineProviderProxy } from "../provider-proxy.ts";
+ import { squareActionHandlers, squareApiBaseUrl, squareApiVersion, validateSquareCredential } from "./runtime.ts";
+ 
+ const service = "square";
+ 
+-export const executors: ProviderExecutors = defineApiKeyProviderExecutors(service, squareActionHandlers);
++// Square takes the seller's OAuth token and a personal access token the same way, as a bearer token.
++export const executors: ProviderExecutors = defineProviderExecutors<ApiKeyProviderContext>({
++  service,
++  handlers: squareActionHandlers,
++  async createContext(context, fetcher): Promise<ApiKeyProviderContext> {
++    const credential = await requireBearerCredential(context, service);
++    return { apiKey: credential.accessToken, fetcher, signal: context.signal };
++  },
++});
+ 
+ export const proxy: ProviderProxyExecutor = defineProviderProxy({
+   service,
+   baseUrl: squareApiBaseUrl,
+-  auth: { type: "api_key_authorization", prefix: "Bearer " },
++  auth: { type: "bearer" },
+   skipDnsValidation: true,
+   customizeRequest({ headers }) {
+     headers.set("accept", "application/json");
+@@ -24,4 +34,7 @@ export const credentialValidators: CredentialValidators = {
+   apiKey(input, { fetcher, signal }) {
+     return validateSquareCredential(input.apiKey, fetcher, signal);
+   },
++  oauth2(input, { fetcher, signal }) {
++    return validateSquareCredential(input.accessToken, fetcher, signal);
++  },
+ };
