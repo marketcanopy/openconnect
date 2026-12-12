@@ -5,7 +5,8 @@ to one isolated, dual-stack Ubuntu VM. The VM runs the OpenConnector gateway
 (upstream `v1.11.0` with `patches/connection-owner.patch`,
 `patches/outlook-shared-mailbox-scopes.patch`,
 `patches/meta-page-messaging.patch`,
-`patches/slack-proxy-bearer.patch` and `patches/square-oauth.patch`, built by
+`patches/slack-proxy-bearer.patch`, `patches/square-oauth.patch` and
+`patches/hubspot-crm-oauth.patch`, built by
 `.github/workflows/broker-image.yml` and pinned by digest) and Caddy in Docker Compose.
 OpenConnector uses its built-in SQLite storage on the VM disk; only HTTP/HTTPS
 and operator SSH are allowed through the Azure NSG.

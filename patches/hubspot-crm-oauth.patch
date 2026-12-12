@@ -1,0 +1,258 @@
+diff --git a/src/providers/hubspot/definition.ts b/src/providers/hubspot/definition.ts
+index b32c5b6..91b0584 100644
+--- a/src/providers/hubspot/definition.ts
++++ b/src/providers/hubspot/definition.ts
+@@ -5,7 +5,8 @@ import { hubspotActions } from "./actions.ts";
+ const service = "hubspot";
+ 
+ /**
+- * HubSpot provider backed by HubSpot MCP OAuth and MCP-native tools.
++ * HubSpot provider. Market Canopy patch: standard HubSpot OAuth, with the proxy on the CRM API (api.hubapi.com).
++ * The MCP-native actions below need an MCP-auth token and are not used by Market Canopy.
+  */
+ export const provider: ProviderDefinition = {
+   service,
+@@ -14,16 +15,26 @@ export const provider: ProviderDefinition = {
+   authTypes: ["oauth2"],
+   auth: [
+     {
++      // Market Canopy patch: HubSpot's standard OAuth for a public (multi-account) app, so any customer's HubSpot
++      // account can connect and the token works against the CRM API at api.hubapi.com. HubSpot's MCP sign-in
++      // (mcp.hubspot.com) only accepts MCP auth apps and loops for a regular app's client.
+       type: "oauth2",
+-      authorizationUrl: "https://mcp.hubspot.com/oauth/authorize/user",
+-      tokenUrl: "https://mcp.hubspot.com/oauth/v3/token",
+-      refreshTokenUrl: "https://mcp.hubspot.com/oauth/v3/token",
+-      scopes: [],
++      authorizationUrl: "https://app.hubspot.com/oauth/authorize",
++      tokenUrl: "https://api.hubapi.com/oauth/v1/token",
++      refreshTokenUrl: "https://api.hubapi.com/oauth/v1/token",
++      // A public app's install URL must ask for every scope the app marks required.
++      scopes: [
++        "oauth",
++        "crm.objects.contacts.read",
++        "crm.objects.contacts.write",
++        "crm.objects.companies.read",
++        "crm.objects.deals.read",
++        "crm.objects.deals.write",
++        "crm.objects.tickets.read",
++        "crm.objects.tickets.write",
++      ],
+       tokenEndpointAuthMethod: "client_secret_post",
+       tokenRequestFormat: "form",
+-      pkce: {
+-        method: "S256",
+-      },
+     },
+   ],
+   homepageUrl: "https://www.hubspot.com",
+diff --git a/src/providers/hubspot/executors.ts b/src/providers/hubspot/executors.ts
+index e16a18b..6d3555e 100644
+--- a/src/providers/hubspot/executors.ts
++++ b/src/providers/hubspot/executors.ts
+@@ -9,7 +9,7 @@ import type { OAuthProviderContext } from "../provider-executors.ts";
+ 
+ import { defineOAuthProviderExecutors } from "../provider-executors.ts";
+ import { defineProviderProxy } from "../provider-proxy.ts";
+-import { executeHubspotAction, fetchHubspotCurrentAccount, hubspotMcpEndpoint } from "./runtime.ts";
++import { executeHubspotAction, fetchHubspotTokenAccount, hubspotApiBaseUrl } from "./runtime.ts";
+ 
+ const service = "hubspot";
+ 
+@@ -175,17 +175,14 @@ export const executors: ProviderExecutors = defineOAuthProviderExecutors(service
+ 
+ export const proxy: ProviderProxyExecutor = defineProviderProxy({
+   service,
+-  baseUrl: hubspotMcpEndpoint,
++  // Market Canopy patch: the CRM API, which the standard OAuth token is issued for.
++  baseUrl: hubspotApiBaseUrl,
+   auth: { type: "oauth_bearer" },
+-  skipDnsValidation: true,
+-  customizeRequest({ headers }) {
+-    headers.set("accept", "application/json, text/event-stream");
+-  },
+ });
+ 
+ export const credentialValidators: CredentialValidators = {
+   async oauth2(input, { fetcher }): Promise<CredentialValidationResult> {
+-    const profile = await fetchHubspotCurrentAccount(input.accessToken, fetcher);
++    const profile = await fetchHubspotTokenAccount(input.accessToken, fetcher);
+     return {
+       profile: {
+         accountId: profile.providerAccountId,
+diff --git a/src/providers/hubspot/oauth.test.ts b/src/providers/hubspot/oauth.test.ts
+new file mode 100644
+index 0000000..f4a8f02
+--- /dev/null
++++ b/src/providers/hubspot/oauth.test.ts
+@@ -0,0 +1,121 @@
++import type { ExecutionContext, OAuth2AuthDefinition, ResolvedCredential } from "../../core/types.ts";
++
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { provider } from "./definition.ts";
++import { credentialValidators, proxy } from "./executors.ts";
++
++const credential: ResolvedCredential = {
++  authType: "oauth2",
++  accessToken: "hs-oauth-token",
++  tokenType: "Bearer",
++  profile: {
++    accountId: "hubspot:248346279",
++    displayName: "demo",
++    grantedScopes: [],
++  },
++  metadata: {},
++};
++
++function context(): ExecutionContext {
++  return {
++    getCredential: async () => credential,
++  } as unknown as ExecutionContext;
++}
++
++describe("HubSpot standard OAuth (Market Canopy patch)", () => {
++  afterEach(() => {
++    vi.unstubAllGlobals();
++  });
++
++  it("signs in through app.hubspot.com with the public app's required scopes", () => {
++    const oauth = provider.auth.find((auth): auth is OAuth2AuthDefinition => auth.type === "oauth2");
++    expect(oauth).toMatchObject({
++      authorizationUrl: "https://app.hubspot.com/oauth/authorize",
++      tokenUrl: "https://api.hubapi.com/oauth/v1/token",
++      refreshTokenUrl: "https://api.hubapi.com/oauth/v1/token",
++      tokenEndpointAuthMethod: "client_secret_post",
++      tokenRequestFormat: "form",
++    });
++    expect(oauth?.pkce).toBeUndefined();
++    expect(oauth?.scopes).toEqual([
++      "oauth",
++      "crm.objects.contacts.read",
++      "crm.objects.contacts.write",
++      "crm.objects.companies.read",
++      "crm.objects.deals.read",
++      "crm.objects.deals.write",
++      "crm.objects.tickets.read",
++      "crm.objects.tickets.write",
++    ]);
++  });
++
++  it("identifies the connection by the HubSpot account the token was installed in", async () => {
++    const fetchMock = vi.fn(async () =>
++      Response.json({
++        hub_id: 248346279,
++        hub_domain: "demo.marketcanopy.com",
++        user: "demo@marketcanopy.com",
++      }),
++    );
++    vi.stubGlobal("fetch", fetchMock);
++
++    const result = await credentialValidators.oauth2!(
++      { accessToken: "hs-oauth-token" } as never,
++      {
++        fetcher: fetch,
++      } as never,
++    );
++
++    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toBe(
++      "https://api.hubapi.com/oauth/v1/access-tokens/hs-oauth-token",
++    );
++    expect(result).toMatchObject({
++      profile: {
++        accountId: "hubspot:248346279",
++        displayName: "demo.marketcanopy.com · demo@marketcanopy.com",
++      },
++      metadata: {
++        hubId: "248346279",
++        hubDomain: "demo.marketcanopy.com",
++        user: "demo@marketcanopy.com",
++      },
++    });
++  });
++
++  it("rejects a token HubSpot does not know", async () => {
++    vi.stubGlobal(
++      "fetch",
++      vi.fn(async () => new Response("{}", { status: 404 })),
++    );
++    await expect(
++      credentialValidators.oauth2!({ accessToken: "stale" } as never, { fetcher: fetch } as never),
++    ).rejects.toMatchObject({ status: 401 });
++  });
++
++  it("proxies to the CRM API with the bearer token", async () => {
++    const seen: Array<{ url: string; authorization: string | null }> = [];
++    vi.stubGlobal(
++      "fetch",
++      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
++        seen.push({
++          url: String(input),
++          authorization: new Headers(init?.headers).get("authorization"),
++        });
++        return Response.json({ results: [] });
++      }),
++    );
++
++    await proxy(
++      {
++        method: "POST",
++        endpoint: "/crm/v3/objects/contacts/search",
++        body: { limit: 1 },
++      } as never,
++      context(),
++    );
++
++    expect(seen).toHaveLength(1);
++    expect(seen[0]?.url).toBe("https://api.hubapi.com/crm/v3/objects/contacts/search");
++    expect(seen[0]?.authorization).toBe("Bearer hs-oauth-token");
++  });
++});
+diff --git a/src/providers/hubspot/runtime.ts b/src/providers/hubspot/runtime.ts
+index c7691b9..e01baf7 100644
+--- a/src/providers/hubspot/runtime.ts
++++ b/src/providers/hubspot/runtime.ts
+@@ -69,6 +69,44 @@ const directMcpToolNames = new Set([
+   "submit_feedback",
+ ]);
+ 
++/** Market Canopy patch: the CRM API the standard OAuth token is issued for. */
++export const hubspotApiBaseUrl = "https://api.hubapi.com/";
++
++/**
++ * Market Canopy patch: identify a standard OAuth token by HubSpot's token-info endpoint, which needs no scope.
++ * The account is the HubSpot account (hub) the token was installed in.
++ */
++export async function fetchHubspotTokenAccount(
++  accessToken: string,
++  fetcher: typeof fetch,
++): Promise<HubspotCurrentAccount> {
++  const response = await fetcher(
++    new URL(`oauth/v1/access-tokens/${encodeURIComponent(accessToken)}`, hubspotApiBaseUrl),
++    {
++      headers: { "accept": "application/json", "user-agent": providerUserAgent },
++      signal: AbortSignal.timeout(defaultProviderRequestTimeoutMs),
++    },
++  );
++  if (response.status === 400 || response.status === 401 || response.status === 404) {
++    throw new ProviderRequestError(401, "hubspot token is invalid or expired");
++  }
++  if (!response.ok) {
++    throw new ProviderRequestError(502, `hubspot token lookup failed with status ${response.status}`);
++  }
++  const payload = (await response.json()) as Record<string, unknown>;
++  const hubId = payload.hub_id;
++  if (typeof hubId !== "number" && typeof hubId !== "string") {
++    throw new ProviderRequestError(502, "hubspot token lookup returned no hub_id");
++  }
++  const hubDomain = typeof payload.hub_domain === "string" ? payload.hub_domain : undefined;
++  const user = typeof payload.user === "string" ? payload.user : undefined;
++  return {
++    providerAccountId: `hubspot:${hubId}`,
++    accountLabel: [hubDomain ?? `HubSpot ${hubId}`, user].filter(Boolean).join(" · "),
++    providerMetadata: compactObject({ hubId: String(hubId), hubDomain, user }),
++  };
++}
++
+ export async function fetchHubspotCurrentAccount(
+   accessToken: string,
+   fetcher: typeof fetch,
