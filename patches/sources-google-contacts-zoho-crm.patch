@@ -1,0 +1,329 @@
+diff --git a/src/core/provider-scenarios.ts b/src/core/provider-scenarios.ts
+index eadf493..227636c 100644
+--- a/src/core/provider-scenarios.ts
++++ b/src/core/provider-scenarios.ts
+@@ -80,6 +80,8 @@ const scenarioByService = new Map<string, ProviderScenario>([
+   ["googlesearchconsole", "marketing"],
+   ["googlesheets", "productivity"],
+   ["googletasks", "productivity"],
++  ["googlecontacts", "productivity"],
++  ["zohocrm", "marketing"],
+   ["hubspot", "marketing"],
+   ["helium10", "cross-border-ecommerce"],
+   ["hithinkfinance", "investment"],
+diff --git a/src/providers/google_contacts/definition.ts b/src/providers/google_contacts/definition.ts
+new file mode 100644
+index 0000000..d838223
+--- /dev/null
++++ b/src/providers/google_contacts/definition.ts
+@@ -0,0 +1,31 @@
++import type { ProviderDefinition } from "../../core/types.ts";
++
++import { googleContactsOAuthScopes } from "./scopes.ts";
++
++/**
++ * Market Canopy patch: Google Contacts (People API v1), read only, proxy only. Market Canopy's integrations
++ * service pages through people/me/connections over the proxy to import a person's own contacts.
++ */
++export const provider: ProviderDefinition = {
++  service: "google_contacts",
++  displayName: "Google Contacts",
++  description: "Read the contacts in a Google account.",
++  categories: ["Productivity"],
++  authTypes: ["oauth2"],
++  auth: [
++    {
++      type: "oauth2",
++      requiredScopes: ["openid", "profile"],
++      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
++      tokenUrl: "https://oauth2.googleapis.com/token",
++      scopes: googleContactsOAuthScopes,
++      tokenEndpointAuthMethod: "client_secret_post",
++      authorizationParams: {
++        access_type: "offline",
++        prompt: "consent",
++      },
++    },
++  ],
++  homepageUrl: "https://contacts.google.com",
++  actions: [],
++};
+diff --git a/src/providers/google_contacts/executors.test.ts b/src/providers/google_contacts/executors.test.ts
+new file mode 100644
+index 0000000..f10f54b
+--- /dev/null
++++ b/src/providers/google_contacts/executors.test.ts
+@@ -0,0 +1,14 @@
++import { describe, expect, it } from "vitest";
++import { provider } from "./definition.ts";
++import { googleContactsApiBaseUrl } from "./executors.ts";
++
++describe("google_contacts (Market Canopy patch)", () => {
++  it("asks only to read contacts and proxies to the People API", () => {
++    expect(provider.actions).toEqual([]);
++    expect(provider.auth[0]).toMatchObject({
++      scopes: expect.arrayContaining(["https://www.googleapis.com/auth/contacts.readonly"]),
++    });
++    expect(JSON.stringify(provider.auth)).not.toContain('auth/contacts"');
++    expect(googleContactsApiBaseUrl).toBe("https://people.googleapis.com/v1");
++  });
++});
+diff --git a/src/providers/google_contacts/executors.ts b/src/providers/google_contacts/executors.ts
+new file mode 100644
+index 0000000..ba0213e
+--- /dev/null
++++ b/src/providers/google_contacts/executors.ts
+@@ -0,0 +1,50 @@
++import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
++
++import { defineGoogleProviderExecutors, googleBearerProxyAuth } from "../googledrive/runtime-auth.ts";
++import { googleJsonRequest } from "../googledrive/runtime-request.ts";
++import { defineProviderProxy } from "../provider-proxy.ts";
++import { googleContactsOAuthScopes } from "./scopes.ts";
++
++export const googleContactsApiBaseUrl = "https://people.googleapis.com/v1";
++
++const service = "google_contacts";
++const googleUserInfoUrl = "https://www.googleapis.com/oauth2/v3/userinfo";
++
++// Market Canopy patch: no actions; the proxy is the provider.
++export const executors: ProviderExecutors = defineGoogleProviderExecutors(
++  service,
++  {},
++  {
++    scopes: googleContactsOAuthScopes,
++  },
++);
++
++export const proxy: ProviderProxyExecutor = defineProviderProxy({
++  service,
++  baseUrl: googleContactsApiBaseUrl,
++  auth: googleBearerProxyAuth(googleContactsOAuthScopes),
++  skipDnsValidation: true,
++});
++
++export const credentialValidators: CredentialValidators = {
++  async oauth2(input, { fetcher, signal }) {
++    const profile = await googleJsonRequest<{
++      email?: string;
++      name?: string;
++      sub?: string;
++    }>(googleUserInfoUrl, {
++      accessToken: input.accessToken,
++      fetcher,
++      signal,
++    });
++    return {
++      profile: {
++        accountId: profile.email ?? profile.sub ?? "google_contacts:oauth2",
++        displayName: profile.name ?? profile.email ?? "Google Contacts User",
++      },
++      metadata: {
++        currentAccount: profile,
++      },
++    };
++  },
++};
+diff --git a/src/providers/google_contacts/scopes.ts b/src/providers/google_contacts/scopes.ts
+new file mode 100644
+index 0000000..6cb02a9
+--- /dev/null
++++ b/src/providers/google_contacts/scopes.ts
+@@ -0,0 +1,5 @@
++import { googleIdentityScopes } from "../googleads/scopes.ts";
++
++export const googleContactsReadonlyScope = "https://www.googleapis.com/auth/contacts.readonly";
++
++export const googleContactsOAuthScopes: string[] = [googleContactsReadonlyScope, ...googleIdentityScopes];
+diff --git a/src/providers/outlook/scopes.test.ts b/src/providers/outlook/scopes.test.ts
+index 3b557da..b326a1f 100644
+--- a/src/providers/outlook/scopes.test.ts
++++ b/src/providers/outlook/scopes.test.ts
+@@ -8,3 +8,7 @@ it("declares the shared-mailbox and directory scopes in the default grants", ()
+   );
+   expect(outlookCalendarOAuthScopes).toContain("User.ReadBasic.All");
+ });
++
++it("asks to read the person's contacts (Market Canopy patch)", () => {
++  expect(outlookOAuthScopes).toContain("Contacts.Read");
++});
+diff --git a/src/providers/outlook/scopes.ts b/src/providers/outlook/scopes.ts
+index 13f9d4d..9b4764d 100644
+--- a/src/providers/outlook/scopes.ts
++++ b/src/providers/outlook/scopes.ts
+@@ -10,6 +10,7 @@ export const outlookProviderScopes = {
+   mailReadWriteShared: "Mail.ReadWrite.Shared",
+   mailSendShared: "Mail.Send.Shared",
+   userReadBasicAll: "User.ReadBasic.All",
++  contactsRead: "Contacts.Read",
+ } as const;
+ 
+ // Reading the mailbox — the profile, the root folders, the message list and one
+@@ -39,4 +40,7 @@ export const outlookOAuthScopes: string[] = [
+   outlookProviderScopes.mailReadWriteShared,
+   outlookProviderScopes.mailSendShared,
+   outlookProviderScopes.userReadBasicAll,
++  // Market Canopy patch: import the person's own contacts through the proxy (/me/contacts). No administrator
++  // consent needed.
++  outlookProviderScopes.contactsRead,
+ ];
+diff --git a/src/providers/zoho_crm/definition.ts b/src/providers/zoho_crm/definition.ts
+new file mode 100644
+index 0000000..e1ce3b6
+--- /dev/null
++++ b/src/providers/zoho_crm/definition.ts
+@@ -0,0 +1,49 @@
++import type { ProviderDefinition } from "../../core/types.ts";
++
++/**
++ * Market Canopy patch: Zoho CRM, read only, proxy only. Market Canopy's integrations service pages through
++ * the Contacts module over the proxy to import an organization's contacts. OAuth and data centers are Zoho
++ * Mail's (one Zoho Accounts sign-in); the API host is the data center's zohoapis domain.
++ */
++export const provider: ProviderDefinition = {
++  service: "zoho_crm",
++  displayName: "Zoho CRM",
++  description: "Read the contacts in a Zoho CRM account.",
++  homepageUrl: "https://www.zoho.com/crm/",
++  categories: ["CRM"],
++  authTypes: ["oauth2"],
++  auth: [
++    {
++      type: "oauth2",
++      authorizationUrl: "https://accounts.zoho.com/oauth/v2/auth",
++      tokenUrl: "https://accounts.zoho.com/oauth/v2/token",
++      scopes: ["ZohoCRM.modules.contacts.READ", "ZohoCRM.users.READ"],
++      requiredScopes: ["ZohoCRM.users.READ"],
++      scopeSeparator: ",",
++      tokenEndpointAuthMethod: "client_secret_post",
++      authorizationParams: { access_type: "offline", prompt: "consent" },
++      clientConfigFields: [
++        {
++          key: "dataCenter",
++          label: "Data center",
++          inputType: "text",
++          required: false,
++          secret: false,
++          defaultValue: "zoho.com",
++          description:
++            "Zoho account domain: zoho.com, zoho.eu, zoho.in, zoho.com.au, zoho.jp, zohocloud.ca, zoho.com.cn, or zoho.sa.",
++        },
++      ],
++      clientSetup: {
++        docsUrl: "https://www.zoho.com/crm/developer/docs/api/v6/multi-dc.html",
++        steps: [
++          "Register a Server-based Application in the Zoho API Console.",
++          "Add the callback URL shown by OOMOL Connect.",
++          "For accounts in other regions, enable Multi DC and use the same OAuth credentials for all enabled data centers.",
++          "Enter the client ID, client secret, and account data center here.",
++        ],
++      },
++    },
++  ],
++  actions: [],
++};
+diff --git a/src/providers/zoho_crm/executors.test.ts b/src/providers/zoho_crm/executors.test.ts
+new file mode 100644
+index 0000000..e3b029f
+--- /dev/null
++++ b/src/providers/zoho_crm/executors.test.ts
+@@ -0,0 +1,18 @@
++import { describe, expect, it } from "vitest";
++import { provider } from "./definition.ts";
++import { zohoCrmOrigin } from "./executors.ts";
++
++describe("zoho_crm (Market Canopy patch)", () => {
++  it("reads contacts only and declares no actions", () => {
++    expect(provider.actions).toEqual([]);
++    expect(provider.auth[0]).toMatchObject({ scopes: ["ZohoCRM.modules.contacts.READ", "ZohoCRM.users.READ"] });
++  });
++
++  it("sends the proxy to the data center's zohoapis host only", () => {
++    expect(zohoCrmOrigin(undefined)).toBe("https://www.zohoapis.com");
++    expect(zohoCrmOrigin("zoho.eu")).toBe("https://www.zohoapis.eu");
++    expect(zohoCrmOrigin("zohocloud.ca")).toBe("https://www.zohoapis.ca");
++    expect(() => zohoCrmOrigin("zoho.uk")).toThrow();
++    expect(() => zohoCrmOrigin("evil.com")).toThrow();
++  });
++});
+diff --git a/src/providers/zoho_crm/executors.ts b/src/providers/zoho_crm/executors.ts
+new file mode 100644
+index 0000000..c2c8673
+--- /dev/null
++++ b/src/providers/zoho_crm/executors.ts
+@@ -0,0 +1,75 @@
++import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
++
++import { optionalString } from "../../core/cast.ts";
++import { readOAuthScopes } from "../../oauth/oauth-scopes.ts";
++import { requireOAuthCredential } from "../provider-credentials.ts";
++import { defineOAuthProviderExecutors } from "../provider-executors.ts";
++import { defineProviderProxy } from "../provider-proxy.ts";
++import { ProviderRequestError, requiredResponseRecord, runProviderRequest } from "../provider-runtime.ts";
++import { resolveZohoDataCenter } from "../zoho_mail/data-centers.ts";
++export { oauth } from "../zoho_mail/oauth.ts";
++
++const service = "zoho_crm";
++
++// Only documented CRM API regions may determine outbound hosts.
++const apiOrigins = new Map<string, string>([
++  ["zoho.com", "https://www.zohoapis.com"],
++  ["zoho.eu", "https://www.zohoapis.eu"],
++  ["zoho.in", "https://www.zohoapis.in"],
++  ["zoho.com.au", "https://www.zohoapis.com.au"],
++  ["zoho.jp", "https://www.zohoapis.jp"],
++  ["zohocloud.ca", "https://www.zohoapis.ca"],
++  ["zoho.com.cn", "https://www.zohoapis.com.cn"],
++  ["zoho.sa", "https://www.zohoapis.sa"],
++]);
++
++export function zohoCrmOrigin(value: unknown): string {
++  const origin = apiOrigins.get(resolveZohoDataCenter(value));
++  if (!origin) throw new ProviderRequestError(400, "Zoho CRM is not available in this data center");
++  return origin;
++}
++
++// Market Canopy patch: no actions; the proxy is the provider.
++export const executors: ProviderExecutors = defineOAuthProviderExecutors(service, {});
++
++export const proxy: ProviderProxyExecutor = defineProviderProxy({
++  service,
++  async baseUrl(context, serviceName) {
++    const credential = await requireOAuthCredential(context, serviceName);
++    return zohoCrmOrigin(credential.providerSecret?.dataCenter ?? credential.metadata.dataCenter);
++  },
++  auth: {
++    type: "bearer_resolver",
++    async resolve({ context, service: serviceName }) {
++      const credential = await requireOAuthCredential(context, serviceName);
++      return { accessToken: credential.accessToken, tokenType: "Zoho-oauthtoken" };
++    },
++  },
++  defaultHeaders: { accept: "application/json" },
++});
++
++export const credentialValidators: CredentialValidators = {
++  async oauth2(input, { fetcher, signal }) {
++    const dataCenter = resolveZohoDataCenter(input.providerSecret?.dataCenter ?? input.metadata.dataCenter);
++    const user = await runProviderRequest({ label: "Zoho CRM", signal }, async (requestSignal) => {
++      const response = await fetcher(new URL("/crm/v6/users?type=CurrentUser", zohoCrmOrigin(dataCenter)), {
++        headers: { authorization: `Zoho-oauthtoken ${input.accessToken}`, accept: "application/json" },
++        signal: requestSignal,
++      });
++      if (!response.ok)
++        throw new ProviderRequestError(response.status, `Zoho CRM user request failed with ${response.status}`);
++      const payload = requiredResponseRecord(await response.json(), "Zoho CRM user response");
++      const users = Array.isArray(payload.users) ? payload.users : [];
++      return requiredResponseRecord(users[0], "Zoho CRM current user");
++    });
++    const email = optionalString(user.email);
++    return {
++      profile: {
++        accountId: email ?? optionalString(user.id) ?? "zoho_crm:oauth2",
++        displayName: optionalString(user.full_name) ?? email ?? "Zoho CRM User",
++        grantedScopes: readOAuthScopes(input.metadata.scope) ?? [],
++      },
++      metadata: { dataCenter },
++    };
++  },
++};
