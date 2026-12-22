@@ -1,0 +1,233 @@
+diff --git a/src/providers/microsoft_ads/definition.ts b/src/providers/microsoft_ads/definition.ts
+new file mode 100644
+index 0000000..9b93927
+--- /dev/null
++++ b/src/providers/microsoft_ads/definition.ts
+@@ -0,0 +1,47 @@
++import type { ProviderDefinition } from "../../core/types.ts";
++
++import { microsoftAdsOAuthScopes } from "./scopes.ts";
++
++/**
++ * Market Canopy patch: Microsoft Advertising, proxy only. Market Canopy's integrations service sends every
++ * request over the proxy, with its own developer token in the `DeveloperToken` header; the token is not a
++ * credential of the person and is not stored here.
++ */
++export const provider: ProviderDefinition = {
++  service: "microsoft_ads",
++  displayName: "Microsoft Advertising",
++  description: "Read and manage the campaigns in a Microsoft Advertising account.",
++  categories: ["Marketing"],
++  authTypes: ["oauth2"],
++  auth: [
++    {
++      type: "oauth2",
++      requiredScopes: microsoftAdsOAuthScopes,
++      authorizationUrl: "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize",
++      tokenUrl: "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
++      scopes: microsoftAdsOAuthScopes,
++      tokenEndpointAuthMethod: "client_secret_post",
++      pkce: {
++        method: "S256",
++      },
++      authorizationParams: {
++        response_mode: "query",
++      },
++      clientConfigFields: [
++        {
++          key: "tenant",
++          label: "Tenant",
++          inputType: "text",
++          required: true,
++          secret: false,
++          defaultValue: "common",
++          placeholder: "common",
++          description:
++            "The Microsoft identity platform tenant segment to use. Microsoft Advertising accounts are personal or work accounts, so this is common.",
++        },
++      ],
++    },
++  ],
++  homepageUrl: "https://ads.microsoft.com",
++  actions: [],
++};
+diff --git a/src/providers/microsoft_ads/executors.test.ts b/src/providers/microsoft_ads/executors.test.ts
+new file mode 100644
+index 0000000..f048020
+--- /dev/null
++++ b/src/providers/microsoft_ads/executors.test.ts
+@@ -0,0 +1,109 @@
++import type { ExecutionContext, ResolvedCredential } from "../../core/types.ts";
++
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { provider } from "./definition.ts";
++import { credentialValidators, proxy } from "./executors.ts";
++
++const credential = {
++  authType: "oauth2",
++  accessToken: "ACCESS",
++  tokenType: "Bearer",
++  values: {},
++  profile: { accountId: "acct", displayName: "Acct", grantedScopes: [] },
++  metadata: {},
++} as unknown as ResolvedCredential;
++const context = { getCredential: async () => credential } as unknown as ExecutionContext;
++
++function stubFetch(answer: () => Response) {
++  const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => answer());
++  vi.stubGlobal("fetch", fetcher);
++  return fetcher;
++}
++const json = (status: number, body: unknown) =>
++  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
++
++afterEach(() => {
++  vi.unstubAllGlobals();
++});
++
++describe("microsoft_ads (Market Canopy patch)", () => {
++  it("has no actions and signs in through Entra's common endpoint for Microsoft Advertising, offline", () => {
++    expect(provider.actions).toEqual([]);
++    expect(provider.auth[0]).toMatchObject({
++      authorizationUrl: "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize",
++      tokenUrl: "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
++      scopes: ["https://ads.microsoft.com/msads.manage", "offline_access"],
++      clientConfigFields: [{ key: "tenant", defaultValue: "common" }],
++    });
++  });
++
++  it("claims no account id, since naming the person needs the developer token", async () => {
++    const result = await credentialValidators.oauth2!(
++      { accessToken: "ACCESS" } as never,
++      { fetcher: vi.fn() } as never,
++    );
++    expect(result).toEqual({ profile: { displayName: "Microsoft Advertising" }, metadata: {} });
++  });
++
++  it.each([
++    ["/CampaignManagement/v13/Campaigns/QueryByAccountId", "campaign"],
++    ["/CustomerManagement/v13/User/Query", "clientcenter"],
++    ["/CustomerBilling/v13/InvoicesInfo/Query", "clientcenter"],
++    ["/Reporting/v13/GenerateReport/Submit", "reporting"],
++    ["/AdInsight/v13/KeywordIdeas/Query", "adinsight"],
++    ["/Bulk/v13/Campaigns/DownloadByAccountIds", "bulk"],
++  ])("sends %s to its own host with the person's token and the caller's account headers", async (endpoint, host) => {
++    const fetcher = stubFetch(() => json(200, {}));
++    const result = await proxy(
++      {
++        method: "POST",
++        endpoint,
++        headers: { DeveloperToken: "DEV", CustomerId: "1", CustomerAccountId: "2", authorization: "Bearer other" },
++        body: { UserId: null },
++      },
++      context,
++    );
++    expect(result).toMatchObject({ ok: true, response: { status: 200 } });
++    const [url, init] = fetcher.mock.calls[0]!;
++    expect(String(url)).toBe(`https://${host}.api.bingads.microsoft.com${endpoint}`);
++    const headers = new Headers(init?.headers);
++    expect(headers.get("authorization")).toBe("Bearer ACCESS");
++    expect(headers.get("developertoken")).toBe("DEV");
++    expect(headers.get("customerid")).toBe("1");
++    expect(headers.get("customeraccountid")).toBe("2");
++    expect(init?.body).toBe('{"UserId":null}');
++  });
++
++  it("sends DELETE with its body, as the REST services expect", async () => {
++    const fetcher = stubFetch(() => json(200, { PartialErrors: [] }));
++    await proxy(
++      {
++        method: "DELETE",
++        endpoint: "/CampaignManagement/v13/EntityNegativeKeywords",
++        body: { EntityNegativeKeywords: [] },
++      },
++      context,
++    );
++    const [, init] = fetcher.mock.calls[0]!;
++    expect(init).toMatchObject({ method: "DELETE", body: '{"EntityNegativeKeywords":[]}' });
++  });
++
++  it("answers a refusal with the platform's own body and status", async () => {
++    stubFetch(() => json(400, { TrackingId: "t", Errors: [{ Code: 105, ErrorCode: "InvalidCredentials" }] }));
++    const result = await proxy({ method: "POST", endpoint: "/CustomerManagement/v13/User/Query", body: {} }, context);
++    expect(result).toMatchObject({ ok: false, error: { details: { status: 400 } } });
++    if (!result.ok) expect(JSON.parse(result.error.message)).toMatchObject({ Errors: [{ Code: 105 }] });
++  });
++
++  it.each([
++    "https://evil.example.com/CampaignManagement/v13/Campaigns",
++    "/CampaignManagement/v12/Campaigns",
++    "/CampaignManagement/v13/../../x",
++    "/Unknown/v13/x",
++    "/",
++  ])("refuses %s", async (endpoint) => {
++    const fetcher = stubFetch(() => json(200, {}));
++    expect(await proxy({ method: "POST", endpoint }, context)).toMatchObject({ ok: false });
++    expect(fetcher).not.toHaveBeenCalled();
++  });
++});
+diff --git a/src/providers/microsoft_ads/executors.ts b/src/providers/microsoft_ads/executors.ts
+new file mode 100644
+index 0000000..b933526
+--- /dev/null
++++ b/src/providers/microsoft_ads/executors.ts
+@@ -0,0 +1,51 @@
++import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
++
++import { defineOAuthProviderExecutors } from "../provider-executors.ts";
++import { defineProviderProxy, providerProxyEndpointPrefixes } from "../provider-proxy.ts";
++
++const service = "microsoft_ads";
++
++/**
++ * The hosts of Microsoft Advertising's REST services, version 13. The runtime takes relative endpoints only, and
++ * each service has its own path, so the path picks the host.
++ */
++const hostByService: Record<string, string> = {
++  CampaignManagement: "campaign.api.bingads.microsoft.com",
++  CustomerManagement: "clientcenter.api.bingads.microsoft.com",
++  CustomerBilling: "clientcenter.api.bingads.microsoft.com",
++  Reporting: "reporting.api.bingads.microsoft.com",
++  AdInsight: "adinsight.api.bingads.microsoft.com",
++  Bulk: "bulk.api.bingads.microsoft.com",
++};
++
++const [baseUrl, ...allowedOrigins] = [...new Set(Object.values(hostByService))].map((host) => `https://${host}`);
++
++// Market Canopy patch: no actions; the proxy is the provider.
++export const executors: ProviderExecutors = defineOAuthProviderExecutors(service, {});
++
++export const proxy: ProviderProxyExecutor = defineProviderProxy({
++  service,
++  baseUrl: baseUrl!,
++  allowedOrigins,
++  allowedEndpoint: providerProxyEndpointPrefixes(...Object.keys(hostByService).map((name) => `/${name}/v13/`)),
++  auth: { type: "oauth_bearer" },
++  sensitiveHeaders: ["developertoken"],
++  skipDnsValidation: true,
++  customizeRequest({ url }) {
++    const host = hostByService[url.pathname.split("/")[1] ?? ""];
++    if (host) url.host = host;
++  },
++});
++
++export const credentialValidators: CredentialValidators = {
++  /**
++   * Naming the person is a Customer Management call, which needs the developer token this runtime does not hold.
++   * The exchange with Entra has already proven the sign-in; no account id is claimed, so it stays unverified.
++   */
++  async oauth2() {
++    return {
++      profile: { displayName: "Microsoft Advertising" },
++      metadata: {},
++    };
++  },
++};
+diff --git a/src/providers/microsoft_ads/scopes.ts b/src/providers/microsoft_ads/scopes.ts
+new file mode 100644
+index 0000000..9b423c3
+--- /dev/null
++++ b/src/providers/microsoft_ads/scopes.ts
+@@ -0,0 +1,2 @@
++/** `offline_access` gives the refresh token, which Entra replaces on every refresh; the runtime keeps the new one. */
++export const microsoftAdsOAuthScopes: string[] = ["https://ads.microsoft.com/msads.manage", "offline_access"];
