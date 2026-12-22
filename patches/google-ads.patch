@@ -1,0 +1,208 @@
+diff --git a/src/providers/google_ads/definition.ts b/src/providers/google_ads/definition.ts
+new file mode 100644
+index 0000000..8e51be5
+--- /dev/null
++++ b/src/providers/google_ads/definition.ts
+@@ -0,0 +1,32 @@
++import type { ProviderDefinition } from "../../core/types.ts";
++
++import { googleAdsManagerOAuthScopes } from "./scopes.ts";
++
++/**
++ * Market Canopy patch: Google Ads, proxy only. Market Canopy's integrations service sends every request over
++ * the proxy. Upstream's own `googleads` service is separate: it asks each person for a developer token, which
++ * Google retired on 2026-09-09, and pins an older API version.
++ */
++export const provider: ProviderDefinition = {
++  service: "google_ads",
++  displayName: "Google Ads",
++  description: "Read and manage the campaigns in a Google Ads account.",
++  categories: ["Marketing"],
++  authTypes: ["oauth2"],
++  auth: [
++    {
++      type: "oauth2",
++      requiredScopes: ["openid", "profile"],
++      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
++      tokenUrl: "https://oauth2.googleapis.com/token",
++      scopes: googleAdsManagerOAuthScopes,
++      tokenEndpointAuthMethod: "client_secret_post",
++      authorizationParams: {
++        access_type: "offline",
++        prompt: "consent",
++      },
++    },
++  ],
++  homepageUrl: "https://ads.google.com",
++  actions: [],
++};
+diff --git a/src/providers/google_ads/executors.test.ts b/src/providers/google_ads/executors.test.ts
+new file mode 100644
+index 0000000..cd0f643
+--- /dev/null
++++ b/src/providers/google_ads/executors.test.ts
+@@ -0,0 +1,86 @@
++import type { ExecutionContext, ResolvedCredential } from "../../core/types.ts";
++
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { provider } from "./definition.ts";
++import { proxy } from "./executors.ts";
++import { googleAdsManagerOAuthScopes } from "./scopes.ts";
++
++const credential = {
++  authType: "oauth2",
++  accessToken: "ACCESS",
++  tokenType: "Bearer",
++  values: {},
++  profile: { accountId: "acct", displayName: "Acct", grantedScopes: googleAdsManagerOAuthScopes },
++  metadata: {},
++} as unknown as ResolvedCredential;
++const context = { getCredential: async () => credential } as unknown as ExecutionContext;
++
++function stubFetch(answer: () => Response) {
++  const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => answer());
++  vi.stubGlobal("fetch", fetcher);
++  return fetcher;
++}
++const json = (status: number, body: unknown) =>
++  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
++
++afterEach(() => {
++  vi.unstubAllGlobals();
++});
++
++describe("google_ads (Market Canopy patch)", () => {
++  it("has no actions and asks for the Ads and Data Manager scopes, offline", () => {
++    expect(provider.actions).toEqual([]);
++    expect(provider.auth[0]).toMatchObject({
++      scopes: [
++        "https://www.googleapis.com/auth/adwords",
++        "https://www.googleapis.com/auth/datamanager",
++        "openid",
++        "email",
++        "profile",
++      ],
++      authorizationParams: { access_type: "offline", prompt: "consent" },
++    });
++    expect(JSON.stringify(provider)).not.toMatch(/developer_?token/i);
++  });
++
++  it("sends the Ads API the person's token and the manager account the caller names", async () => {
++    const fetcher = stubFetch(() => json(200, { results: [] }));
++    const result = await proxy(
++      {
++        method: "POST",
++        endpoint: "/v26/customers/1/googleAds:search",
++        headers: { "login-customer-id": "99", "authorization": "Bearer other" },
++        body: { query: "SELECT customer.id FROM customer" },
++      },
++      context,
++    );
++    expect(result).toMatchObject({ ok: true, response: { status: 200 } });
++    const [url, init] = fetcher.mock.calls[0]!;
++    expect(String(url)).toBe("https://googleads.googleapis.com/v26/customers/1/googleAds:search");
++    const headers = new Headers(init?.headers);
++    expect(headers.get("login-customer-id")).toBe("99");
++    expect(headers.get("authorization")).toBe("Bearer ACCESS");
++  });
++
++  it("sends /data-manager to the Data Manager host", async () => {
++    const fetcher = stubFetch(() => json(200, { requestId: "r" }));
++    await proxy({ method: "POST", endpoint: "/data-manager/v1/events:ingest", body: {} }, context);
++    expect(String(fetcher.mock.calls[0]![0])).toBe("https://datamanager.googleapis.com/v1/events:ingest");
++  });
++
++  it("answers a refusal with the platform's own body and status", async () => {
++    stubFetch(() => json(400, { error: { code: 400, details: [{ requestId: "q" }] } }));
++    const result = await proxy({ method: "GET", endpoint: "/v26/customers:listAccessibleCustomers" }, context);
++    expect(result).toMatchObject({ ok: false, error: { details: { status: 400 } } });
++    if (!result.ok) expect(JSON.parse(result.error.message)).toMatchObject({ error: { code: 400 } });
++  });
++
++  it.each(["https://evil.example.com/v1/x", "/$discovery/rest", "/data-manager/$discovery", "/v26/../x"])(
++    "refuses %s",
++    async (endpoint) => {
++      const fetcher = stubFetch(() => json(200, {}));
++      expect(await proxy({ method: "GET", endpoint }, context)).toMatchObject({ ok: false });
++      expect(fetcher).not.toHaveBeenCalled();
++    },
++  );
++});
+diff --git a/src/providers/google_ads/executors.ts b/src/providers/google_ads/executors.ts
+new file mode 100644
+index 0000000..f3613d5
+--- /dev/null
++++ b/src/providers/google_ads/executors.ts
+@@ -0,0 +1,60 @@
++import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
++
++import { defineGoogleProviderExecutors, googleBearerProxyAuth } from "../googledrive/runtime-auth.ts";
++import { googleJsonRequest } from "../googledrive/runtime-request.ts";
++import { defineProviderProxy } from "../provider-proxy.ts";
++import { googleAdsManagerOAuthScopes } from "./scopes.ts";
++
++export const googleAdsApiOrigin = "https://googleads.googleapis.com";
++export const googleDataManagerApiOrigin = "https://datamanager.googleapis.com";
++
++const service = "google_ads";
++const googleUserInfoUrl = "https://www.googleapis.com/oauth2/v3/userinfo";
++/** The runtime takes relative endpoints only, so the second host is reached under this path. */
++const dataManagerPrefix = "/data-manager/";
++
++// Market Canopy patch: no actions; the proxy is the provider.
++export const executors: ProviderExecutors = defineGoogleProviderExecutors(
++  service,
++  {},
++  {
++    scopes: googleAdsManagerOAuthScopes,
++  },
++);
++
++export const proxy: ProviderProxyExecutor = defineProviderProxy({
++  service,
++  baseUrl: googleAdsApiOrigin,
++  allowedOrigins: [googleDataManagerApiOrigin],
++  allowedEndpoint: (endpoint) => /^\/(?:data-manager\/)?v\d+\//.test(endpoint),
++  auth: googleBearerProxyAuth(googleAdsManagerOAuthScopes),
++  skipDnsValidation: true,
++  customizeRequest({ url }) {
++    if (!url.pathname.startsWith(dataManagerPrefix)) return;
++    url.host = new URL(googleDataManagerApiOrigin).host;
++    url.pathname = url.pathname.slice(dataManagerPrefix.length - 1);
++  },
++});
++
++export const credentialValidators: CredentialValidators = {
++  async oauth2(input, { fetcher, signal }) {
++    const profile = await googleJsonRequest<{
++      email?: string;
++      name?: string;
++      sub?: string;
++    }>(googleUserInfoUrl, {
++      accessToken: input.accessToken,
++      fetcher,
++      signal,
++    });
++    return {
++      profile: {
++        accountId: profile.email ?? profile.sub ?? "google_ads:oauth2",
++        displayName: profile.name ?? profile.email ?? "Google Ads User",
++      },
++      metadata: {
++        currentAccount: profile,
++      },
++    };
++  },
++};
+diff --git a/src/providers/google_ads/scopes.ts b/src/providers/google_ads/scopes.ts
+new file mode 100644
+index 0000000..bbcec57
+--- /dev/null
++++ b/src/providers/google_ads/scopes.ts
+@@ -0,0 +1,6 @@
++import { googleAdsScope, googleIdentityScopes } from "../googleads/scopes.ts";
++
++/** Offline conversions go through the Data Manager API, which does not accept the Google Ads scope. */
++export const googleDataManagerScope = "https://www.googleapis.com/auth/datamanager";
++
++export const googleAdsManagerOAuthScopes: string[] = [googleAdsScope, googleDataManagerScope, ...googleIdentityScopes];
