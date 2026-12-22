@@ -6,8 +6,9 @@ to one isolated, dual-stack Ubuntu VM. The VM runs the OpenConnector gateway
 `patches/outlook-shared-mailbox-scopes.patch`,
 `patches/meta-page-messaging.patch`,
 `patches/slack-proxy-bearer.patch`, `patches/square-oauth.patch`,
-`patches/hubspot-crm-oauth.patch` and
-`patches/sources-google-contacts-zoho-crm.patch`, built by
+`patches/hubspot-crm-oauth.patch`,
+`patches/sources-google-contacts-zoho-crm.patch`, `patches/google-ads.patch`
+and `patches/microsoft-ads.patch`, built by
 `.github/workflows/broker-image.yml` and pinned by digest) and Caddy in Docker Compose.
 OpenConnector uses its built-in SQLite storage on the VM disk; only HTTP/HTTPS
 and operator SSH are allowed through the Azure NSG.
@@ -65,8 +66,8 @@ Before applying, provide:
 5. Confirmation of the default hostname, or a replacement for it.
 6. An email address for ACME certificate notices.
 7. Agreement on the pinned container images. The script currently pins
-   `ghcr.io/marketcanopy/open-connector@sha256:395e81cd7c41c01f3f0f4d54ad438485eafa1b1af484edd8881d3dc348d3ec51`
-   (`v1.11.0-owner.4` as rebuilt by run 49166169742: upstream `v1.11.0` plus the owner, shared-mailbox scope, Meta Page messaging, Slack proxy bearer, Square OAuth, HubSpot CRM OAuth and contact-source (Google Contacts, Zoho CRM, Outlook Contacts.Read) patches, a public
+   `ghcr.io/marketcanopy/open-connector@sha256:21ca19bbb8d74498fa5b5f7a9a4eb5da300419689ac3af1c77d1928bb2996c20`
+   (`v1.11.0-owner.6`, built by run 50987982997: upstream `v1.11.0` plus the owner, shared-mailbox scope, Meta Page messaging, Slack proxy bearer, Square OAuth, HubSpot CRM OAuth and contact-source (Google Contacts, Zoho CRM, Outlook Contacts.Read), Google Ads and Microsoft Advertising patches, a public
    package); Caddy is pinned by digest in `infra/docker-compose.yml`. Change
    any image only after testing the replacement. Upstream releases can add
    forward-only SQLite migrations, so snapshot the VM's OS disk before an
