@@ -26,6 +26,8 @@ param(
     [string] $ConnectorEncryptionKey,
     [string] $ConnectorAdminToken,
     [string] $ConnectorRuntimeToken,
+    # Only for a planned replacement of the broker's key or tokens.
+    [switch] $ReplaceSecrets,
     [switch] $Apply,
     [switch] $Confirm
 )
@@ -342,6 +344,17 @@ try {
 
     $remoteScript = @'
 set -eu
+# A stale or newly made secrets file must not reach a running broker: with
+# another encryption key no saved connection opens. Only hashes are compared.
+secrets_hash() { tr -d '\r' | grep -E '^OOMOL_CONNECT_(ENCRYPTION_KEY|ADMIN_TOKEN|RUNTIME_TOKEN)=' | sort | sha256sum; }
+if test '__REPLACE_SECRETS__' != yes && test -f /etc/openconnector/.env; then
+  running=$(secrets_hash < /etc/openconnector/.env)
+  given=$(printf '%s' '__ENV_BASE64__' | base64 -d | secrets_hash)
+  if test "$running" != "$given"; then
+    echo OPENCONNECTOR_SECRETS_DIFFER
+    exit 1
+  fi
+fi
 install -d -m 0700 /etc/openconnector /var/lib/openconnector /var/lib/openconnector/data /var/lib/openconnector/caddy-data /var/lib/openconnector/caddy-config
 for attempt in $(seq 1 90); do
   if test -x /usr/bin/docker && test -f /etc/openconnector/docker-compose.yml && test -f /etc/systemd/system/openconnector.service; then
@@ -372,7 +385,7 @@ done
 docker compose --env-file /etc/openconnector/.env -f /etc/openconnector/docker-compose.yml ps
 exit 1
 '@
-    $remoteScript = $remoteScript.Replace('__ENV_BASE64__', $envBase64).Replace('__COMPOSE_BASE64__', $composeBase64).Replace('__CADDY_BASE64__', $caddyBase64).Replace('__OPENCONNECTOR_ADMIN_TOKEN__', $resolvedAdminToken)
+    $remoteScript = $remoteScript.Replace('__REPLACE_SECRETS__', $(if ($ReplaceSecrets) { 'yes' } else { 'no' })).Replace('__ENV_BASE64__', $envBase64).Replace('__COMPOSE_BASE64__', $composeBase64).Replace('__CADDY_BASE64__', $caddyBase64).Replace('__OPENCONNECTOR_ADMIN_TOKEN__', $resolvedAdminToken)
     [IO.File]::WriteAllText($remoteScriptPath, $remoteScript.Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
     $bootstrapResult = Invoke-AzCli -Arguments @(
         'vm', 'run-command', 'invoke',
@@ -383,6 +396,9 @@ exit 1
         '--output', 'json'
     ) | ConvertFrom-Json
     $bootstrapMessage = ($bootstrapResult.value | ForEach-Object message) -join "`n"
+    if ($bootstrapMessage -match 'OPENCONNECTOR_SECRETS_DIFFER') {
+        throw "Nothing was changed: $secretsPath does not hold the secrets the broker runs with. Copy the current file from the machine that deployed last. Pass -ReplaceSecrets only for a planned replacement; a new encryption key also needs the database re-encrypted first, or every saved connection is lost."
+    }
     if ($bootstrapMessage -notmatch 'OPENCONNECTOR_BOOTSTRAP_COMPLETE') {
         throw "OpenConnector bootstrap failed:`n$bootstrapMessage"
     }

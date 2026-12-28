@@ -103,7 +103,11 @@ arguments plus:
 -Apply -Confirm
 ```
 
-The script is safe to rerun with the same secret file. Existing VM
+The script is safe to rerun with the same secret file. On an existing VM it
+compares the file with the secrets the broker runs with and stops before any
+change when they differ, so an old or missing file on another machine cannot
+put a wrong key in place. `-ReplaceSecrets` skips that check, for a planned
+replacement only. Existing VM
 `customData` is preserved; the script reconciles the Compose environment,
 Caddyfile, and image through Azure Run Command instead.
 
