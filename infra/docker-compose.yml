@@ -10,8 +10,8 @@ services:
     volumes:
       - /var/lib/openconnector/data:/app/data
     restart: unless-stopped
-    mem_limit: 8g
-    cpus: 2.5
+    mem_limit: 6g
+    cpus: 1.75
     logging:
       driver: json-file
       options:
