@@ -22,7 +22,7 @@ param adminUsername string
 @secure()
 param adminSshPublicKey string
 param sshSourceCidr string
-param vmSize string = 'Standard_D4s_v5'
+param vmSize string = 'Standard_D2s_v5'
 
 param connectorHostname string
 param acmeEmail string

@@ -19,7 +19,7 @@ param(
     [string] $VnetIpv6AddressPrefix,
     [string] $SubnetAddressPrefix = '10.253.0.0/24',
     [string] $SubnetIpv6AddressPrefix,
-    [string] $VmSize = 'Standard_D4s_v5',
+    [string] $VmSize = 'Standard_D2s_v5',
     [string] $ConnectorHostname = 'connector.marketcanopy.com',
     [string] $AcmeEmail = 'help@marketcanopy.com',
     [string] $ConnectorImage = 'ghcr.io/marketcanopy/open-connector@sha256:21ca19bbb8d74498fa5b5f7a9a4eb5da300419689ac3af1c77d1928bb2996c20',
